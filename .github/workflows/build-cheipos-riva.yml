@@ -159,7 +159,7 @@ jobs:
           ls -la "$EXP"
           mkdir -p "$(dirname "$1")"
           sudo cp -L "$EXP/$PMDEV.img" "$1"
-          sudo chown "$(id -u)" "$1"
+          sudo chown "$(id -u):$(id -g)" "$1"
           pmbootstrap shutdown || true
           EOF
           cat > /tmp/check.sh <<'EOF'
