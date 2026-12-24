@@ -17,4 +17,8 @@ done
 enable local
 # Auto-rotate: the accelerometer is behind the DSP, read by iio-sensor-proxy
 enable iio-sensor-proxy
+# The three capacitive keys below the screen
+enable riva-touchkeys
+# The flashlight in the device tree (again after kernel updates: trigger)
+/usr/libexec/cheip/riva-torch-dtb || true
 exit 0

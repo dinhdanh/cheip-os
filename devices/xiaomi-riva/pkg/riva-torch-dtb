@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""Redmi 5A (xiaomi-riva): the flashlight in the device tree.
+
+The kernel's device tree for this phone leaves it out, so the flashlight
+button does nothing. From Xiaomi's own tree: SGM3780 on GPIO 93 (enable) and
+GPIO 90 (flash), driven by the mainline sgm3140 driver, as on the Redmi 4A.
+Torch = enable high, flash low: the shell writes brightness of the LED named
+"white:flash".
+
+Edits the DTB directly (no dtc needed). Safe to run again: a tree that has
+the node is left alone, and nothing is written unless the edited tree reads
+back as the old one plus the new nodes. The first original is kept in
+/var/lib/cheip/dtb-orig.
+
+Usage: riva-torch-dtb [DTB ...]     without arguments: every
+*xiaomi-riva*.dtb under /boot and /usr/share/dtbs
+"""
+import glob
+import os
+import struct
+import sys
+
+SEARCH = ["/boot", "/usr/share/dtbs"]
+KEEP = "/var/lib/cheip/dtb-orig"
+BEGIN, END, PROP, NOP, FIN = 1, 2, 3, 4, 9
+TLMM = "/soc@0/pinctrl@1000000"
+
+
+def log(msg):
+    print("riva-torch-dtb: " + msg)
+
+
+def parse(b):
+    """[(path, {name: value}, offset of the node's end tag)] and the header."""
+    h = struct.unpack(">10I", b[:40])
+    if h[0] != 0xD00DFEED or h[1] > len(b) or h[5] != 17:
+        raise ValueError("not a version 17 DTB")
+    p, so = h[2], h[3]
+    nodes, stack = [], []
+    while True:
+        at = p
+        t, = struct.unpack(">I", b[p:p + 4])
+        p += 4
+        if t == BEGIN:
+            e = b.index(b"\0", p)
+            name = b[p:e].decode()
+            p = (e + 4) & ~3
+            path = (stack[-1][0].rstrip("/") + "/" + name) if stack else "/"
+            stack.append([path, {}, 0])
+            nodes.append(stack[-1])
+        elif t == END:
+            stack.pop()[2] = at
+        elif t == PROP:
+            n, off = struct.unpack(">2I", b[p:p + 8])
+            e = b.index(b"\0", so + off)
+            stack[-1][1][b[so + off:e].decode()] = b[p + 8:p + 8 + n]
+            p = (p + 8 + n + 3) & ~3
+        elif t == FIN:
+            break
+        elif t != NOP:
+            raise ValueError("bad tag %d" % t)
+    return nodes, h, p
+
+
+def cells(*v):
+    return struct.pack(">%dI" % len(v), *v)
+
+
+def patch(b):
+    """The edited DTB, or None when there is nothing to do."""
+    nodes, h, _ = parse(b)
+    tree = {n[0]: n for n in nodes}
+    if b"xiaomi,riva\0" not in tree["/"][1].get("compatible", b""):
+        raise ValueError("not a Redmi 5A tree")
+    if any(b"sgmicro,sgm3140" in n[1].get("compatible", b"") for n in nodes):
+        return None
+    tlmm = tree[TLMM]
+    gpio, = struct.unpack(">I", tlmm[1]["phandle"])
+    pins = max(struct.unpack(">I", n[1]["phandle"])[0] for n in nodes if "phandle" in n[1]) + 1
+    strings = bytearray(b[h[3]:h[3] + h[8]])
+
+    def prop(name, value):
+        key = name.encode() + b"\0"
+        at = strings.find(b"\0" + key) + 1
+        if at == 0:
+            at = len(strings)
+            strings.extend(key)
+        return cells(PROP, len(value), at) + value + b"\0" * (-len(value) % 4)
+
+    def node(name, *body):
+        n = name.encode() + b"\0"
+        return cells(BEGIN) + n + b"\0" * (-len(n) % 4) + b"".join(body) + cells(END)
+
+    state = node("flash-led-default-state",
+                 prop("pins", b"gpio90\0gpio93\0"), prop("function", b"gpio\0"),
+                 prop("drive-strength", cells(2)), prop("bias-disable", b""),
+                 prop("phandle", cells(pins)))
+    led = node("flash-led-controller",
+               prop("compatible", b"sgmicro,sgm3140\0"),
+               prop("enable-gpios", cells(gpio, 93, 0)), prop("flash-gpios", cells(gpio, 90, 0)),
+               prop("pinctrl-names", b"default\0"), prop("pinctrl-0", cells(pins)),
+               node("led", prop("function", b"flash\0"), prop("color", cells(0)),
+                    prop("flash-max-timeout-us", cells(250000))))
+    st = b[h[2]:h[2] + h[9]]
+    a, z = tlmm[2] - h[2], tree["/"][2] - h[2]
+    st = st[:a] + state + st[a:z] + led + st[z:]
+    rsv = b[h[4]:h[4] + 16 * (next(i for i in range(999) if b[h[4] + 16 * i:h[4] + 16 * i + 16] == bytes(16)) + 1)]
+    o_rsv = 40
+    o_st = o_rsv + len(rsv)
+    o_str = o_st + len(st)
+    total = (o_str + len(strings) + 7) & ~7
+    head = struct.pack(">10I", h[0], total, o_st, o_str, o_rsv, h[5], h[6], h[7], len(strings), len(st))
+    new = (head + rsv + st + bytes(strings)).ljust(total, b"\0")
+    # what is written must be the old tree plus these three nodes
+    old = {n[0]: n[1] for n in nodes}
+    got = {n[0]: n[1] for n in parse(new)[0]}
+    added = {TLMM + "/flash-led-default-state", "/flash-led-controller", "/flash-led-controller/led"}
+    if set(got) - set(old) != added or any(got.get(k) != v for k, v in old.items()):
+        raise ValueError("the edited tree does not read back right")
+    return new
+
+
+def edit(path):
+    with open(path, "rb") as f:
+        old = f.read()
+    new = patch(old)
+    if new is None:
+        log("%s: flashlight already there" % path)
+        return
+    keep = os.path.join(KEEP, path.strip("/").replace("/", "_"))
+    os.makedirs(KEEP, exist_ok=True)
+    if not os.path.exists(keep):
+        with open(keep, "wb") as f:
+            f.write(old)
+    tmp = path + ".cheip-new"
+    with open(tmp, "wb") as f:
+        f.write(new)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    log("%s: flashlight added" % path)
+
+
+def main():
+    dtbs = sys.argv[1:]
+    for d in [] if dtbs else SEARCH:
+        dtbs += glob.glob(os.path.join(d, "**", "*xiaomi-riva*.dtb"), recursive=True)
+    if not dtbs:
+        log("no riva DTB found")
+    for path in sorted({os.path.realpath(p) for p in dtbs}):
+        try:
+            edit(path)
+        except Exception as e:  # never break a package install
+            log("%s: left alone (%s)" % (path, e))
+
+
+if __name__ == "__main__":
+    main()

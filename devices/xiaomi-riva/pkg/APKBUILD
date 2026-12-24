@@ -1,20 +1,25 @@
 # Maintainer: dinhdanh <dinhdanh@users.noreply.github.com>
 pkgname=cheip-device-xiaomi-riva
 pkgver=0.1.0
-pkgrel=0
-pkgdesc="Cheip OS on the Redmi 5A (riva): screen backend, audio routing, auto-rotate, GPU firmware"
+pkgrel=2
+pkgdesc="Cheip OS on the Redmi 5A (riva): screen backend, audio routing, auto-rotate, capacitive keys, sleep, flashlight, GPU firmware"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
-depends="cheip-shell postmarketos-ui-cheip openrc alsa-utils alsa-ucm-conf iio-sensor-proxy iio-sensor-proxy-openrc firmware-qcom-adreno-a300"
+depends="cheip-shell postmarketos-ui-cheip openrc python3 alsa-utils alsa-ucm-conf iio-sensor-proxy iio-sensor-proxy-openrc firmware-qcom-adreno-a300"
 install="$pkgname.post-install $pkgname.post-upgrade"
-source="shell.env riva-audio.start riva-asound.conf"
+triggers="$pkgname.trigger=/boot:/boot/*:/usr/share/dtbs/*"
+source="shell.env riva-audio.start riva-asound.conf cheip-sleep riva-touchkeys riva-touchkeys.initd riva-torch-dtb"
 options="!check"
 
 package() {
 	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
 	install -Dm755 "$srcdir"/riva-audio.start "$pkgdir"/etc/local.d/riva-audio.start
 	install -Dm644 "$srcdir"/riva-asound.conf "$pkgdir"/etc/alsa/conf.d/50-riva.conf
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/riva-touchkeys "$pkgdir"/usr/libexec/cheip/riva-touchkeys
+	install -Dm755 "$srcdir"/riva-touchkeys.initd "$pkgdir"/etc/init.d/riva-touchkeys
+	install -Dm755 "$srcdir"/riva-torch-dtb "$pkgdir"/usr/libexec/cheip/riva-torch-dtb
 }
 
 sha512sums="SKIP"
