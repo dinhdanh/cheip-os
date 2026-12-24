@@ -1,0 +1,34 @@
+Subject: ASoC: qcom: q6asm-dai: start from the top of the buffer on prepare
+
+After an underrun ALSA prepares the stream again and counts from zero, but
+the driver kept its old queued position and the DSP's old pointer. The ack
+callback then compared the new position with the old one and queued the
+wrong periods, so nothing was heard while the player went on (Cheip Web on
+the Redmi 5A: 8 periods of 480 frames, underruns are easy there).
+Same resets as devices/lg-mh2lm/kernel/0006; the rest of that patch is
+already covered in this kernel.
+
+---
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -242,6 +242,8 @@
+ 					 substream->stream);
+ 		prtd->state = Q6ASM_STREAM_STOPPED;
+ 	}
++	/* The stream starts from the top of the buffer again, as ALSA does */
++	prtd->queue_ptr = 0;
+ 
+ 	ret = q6asm_map_memory_regions(substream->stream, prtd->audio_client,
+ 				       prtd->phys,
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -525,6 +525,9 @@
+ 		}
+ 	}
+ 	ac->port[dir].num_periods = periods;
++	/* Freshly mapped: the DSP starts at the first period */
++	ac->port[dir].dsp_buf = 0;
++	atomic_set(&ac->port[dir].hw_ptr, 0);
+ 
+ 	spin_unlock_irqrestore(&ac->lock, flags);
+ 
