@@ -1,0 +1,14 @@
+{
+  "name": "Xiaomi Redmi 5A",
+  "soc": "Snapdragon 425 (MSM8917)",
+  "ram": "2 GB",
+  "codename": "xiaomi-riva",
+  "arch": "aarch64",
+  "pmos_device": "qcom-msm89x7",
+  "status": "port",
+  "maintainer": "dinhdanh",
+  "works": [],
+  "missing": [],
+  "install": "fastboot",
+  "notes": "First build, not started on a phone yet: works and missing are filled in after testing. Generic postmarketOS port qcom-msm89x7, booted by lk2nd (tested on the phone: it finds the riva and its panel, ili9881c ebbgdjn), Cheip OS on userdata. The charger (BQ25601), fuel gauge (BQ27426), speaker amplifier (AW8738) and vibration are in the kernel's device tree. The kernel has two wcn36xx settings changed, as found for the WCN3620 of the Redmi 4A."
+}
