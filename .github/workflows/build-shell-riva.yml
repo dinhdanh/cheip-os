@@ -1,0 +1,63 @@
+# The Cheip OS shell for 64-bit phones with the Skia renderer, for the
+# Redmi 5A (riva). The official 64-bit shell draws with FemtoVG, about 30
+# frames a second on this GPU (Adreno 308); the Redmi 4A port measured 60
+# with Skia. Same source and version as the official release.
+name: Build faster shell for Redmi 5A (riva)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-shell-riva.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riva-shell
+  cancel-in-progress: true
+
+jobs:
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CHEIP_ARCH: aarch64
+      CHEIP_FEATURES: device-skia
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          VER="$(tr -d ' \n' < RELEASE)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+      - name: Alpine edge aarch64 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-u2404
+          workspaces: shell
+          shared-key: aarch64-skia
+          cache-on-failure: true
+      - name: Build
+        run: sh scripts/cross-shell.sh sysroot cheip-shell-skia strip
+      - name: Check
+        run: |
+          file cheip-shell-skia | grep -q 'ARM aarch64'
+          grep -qa 'Using Skia OpenGL renderer' cheip-shell-skia
+          echo "$VER" > version.txt
+          sha256sum cheip-shell-skia > SHA256SUMS
+          llvm-readelf -d cheip-shell-skia | grep NEEDED | tee needed.txt
+          ls -l cheip-shell-skia
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cheip-shell-riva-skia
+          path: |
+            cheip-shell-skia
+            SHA256SUMS
+            version.txt
+            needed.txt
+          if-no-files-found: error
