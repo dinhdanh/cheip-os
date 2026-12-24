@@ -1,0 +1,66 @@
+# Cheip bootloader for the Xiaomi Redmi 5A (riva, MSM8917):
+# lk2nd 23.1 + lk/cheip-sd.patch. Nothing here touches a phone.
+# Put this file in your fork as .github/workflows/build-lk2nd-riva.yml
+name: Build lk2nd for Redmi 5A (riva)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-lk2nd-riva.yml
+
+permissions:
+  contents: read
+
+env:
+  LK2ND_TAG: "23.1"
+  DTB_NAME: msm8917-xiaomi-riva
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq gcc-arm-none-eabi device-tree-compiler
+
+      - name: Get lk2nd and apply the Cheip patch
+        run: |
+          git clone --depth 1 --branch "$LK2ND_TAG" https://github.com/msm8916-mainline/lk2nd lk2nd
+          cd lk2nd
+          git log -1 --format='lk2nd %H'
+          git apply --check ../lk/cheip-sd.patch
+          git apply ../lk/cheip-sd.patch
+          test -f "lk2nd/device/dts/msm8952/$DTB_NAME.dts"
+
+      # msm8952 is lk2nd's name for the family that includes the MSM8917.
+      - name: Build
+        run: |
+          cd lk2nd
+          make -j"$(nproc)" TOOLCHAIN_PREFIX=arm-none-eabi- \
+            LK2ND_DTB_HINT="$DTB_NAME" lk2nd-msm8952
+
+      - name: Check the result
+        run: |
+          B=lk2nd/build-lk2nd-msm8952
+          IMG="$B/lk2nd.img"
+          SIZE="$(stat -c%s "$IMG")"
+          echo "lk2nd.img: $SIZE bytes"
+          # lk2nd reserves 512 KiB for itself at the start of the boot partition
+          test "$SIZE" -le $((512 * 1024))
+          test "$(head -c 8 "$IMG")" = 'ANDROID!'
+          grep -aq 'oem sd-write' "$B/lk.bin"
+          find "$B" -name "$DTB_NAME.dtb" | grep -q .
+          mkdir out
+          cp "$IMG" out/lk2nd-xiaomi-riva.img
+          (cd out && sha256sum lk2nd-xiaomi-riva.img | tee SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lk2nd-xiaomi-riva
+          path: out/
+          if-no-files-found: error
