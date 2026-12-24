@@ -33,6 +33,51 @@ jobs:
           sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
       - name: Alpine edge aarch64 sysroot
         run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - name: A Clang that reads Alpine's libstdc++
+        # Alpine edge has GCC 16: its C++20 headers need Clang 19 or later
+        # (__builtin_popcountg), the runner has 18. Take the first version
+        # that compiles what Skia includes
+        run: |
+          cat > "$RUNNER_TEMP/probe.cpp" <<'EOF'
+          #include <atomic>
+          #include <condition_variable>
+          #include <functional>
+          #include <memory>
+          #include <mutex>
+          #include <semaphore>
+          #include <span>
+          #include <string>
+          #include <system_error>
+          #include <thread>
+          #include <vector>
+          int main() {
+            std::atomic<bool> b{true}; b.wait(false);
+            std::atomic<int> i{1}; i.wait(0); i.notify_all();
+            std::counting_semaphore<4> s(1); s.acquire();
+            std::string x = "a"; x = x + ": " + std::string("b");
+            std::vector<int> v(x.begin(), x.end());
+            std::jthread t([]{});
+            std::system_error e(std::make_error_code(std::errc::io_error), x);
+            return (int)std::span<int>(v).size() + (v.begin() < v.end());
+          }
+          EOF
+          try() {
+            sudo apt-get install -y -qq clang-$1 lld-$1 llvm-$1 libclang-$1-dev >/dev/null || return 1
+            export PATH="/usr/lib/llvm-$1/bin:$PATH"
+            ( SYSROOT="$PWD/sysroot"; . scripts/cross-env.sh
+              "/tmp/cxx-$CHEIP_ARCH" --version | head -1
+              "/tmp/cxx-$CHEIP_ARCH" -std=c++20 -O2 "$RUNNER_TEMP/probe.cpp" -o "$RUNNER_TEMP/probe" ) || return 1
+            file "$RUNNER_TEMP/probe" | grep 'ARM aarch64' || return 1
+            echo "/usr/lib/llvm-$1/bin" >> "$GITHUB_PATH"
+            echo "LIBCLANG_PATH=/usr/lib/llvm-$1/lib" >> "$GITHUB_ENV"
+            echo "using Clang $1"
+          }
+          if try 20; then exit 0; fi
+          # not enough: the LLVM project's own packages
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          try 22
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
@@ -40,7 +85,7 @@ jobs:
         with:
           prefix-key: v2-u2404
           workspaces: shell
-          shared-key: aarch64-skia
+          shared-key: aarch64-skia-gcc16
           cache-on-failure: true
       - name: Build
         # skia-bindings (alpine.rs) asks "g++ -dumpversion" and, on 64-bit
@@ -54,6 +99,7 @@ jobs:
           export PATH="$RUNNER_TEMP/shim:$PATH"
           ! g++ -dumpversion
           g++ --version | head -1
+          clang++ --version | head -1
           sh scripts/cross-shell.sh sysroot cheip-shell-skia strip
       - name: Check
         run: |
