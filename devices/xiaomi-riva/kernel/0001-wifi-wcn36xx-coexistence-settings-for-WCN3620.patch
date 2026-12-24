@@ -1,0 +1,20 @@
+Subject: wifi: wcn36xx: coexistence settings for the WCN3620
+
+With the stock values most incoming packets are lost on the Redmi 4A, which
+has the same WCN3620. The two settings (from the WCN3610 series on
+linux-wireless) fixed it there: see devices/xiaomi-rolex/README.md and
+nura/pmaports#5127. The Redmi 5A shares the board design.
+
+---
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -79,7 +79,8 @@
+ 	WCN36XX_CFG_VAL(BTC_STATIC_LEN_LE_WLAN, 30000),
+ 	WCN36XX_CFG_VAL(MAX_ASSOC_LIMIT, 10),
+ 	WCN36XX_CFG_VAL(ENABLE_MCC_ADAPTIVE_SCHEDULER, 0),
+-	WCN36XX_CFG_VAL(ENABLE_DYNAMIC_RA_START_RATE, 133), /* MCS 5 */
++	WCN36XX_CFG_VAL(ENABLE_DYNAMIC_RA_START_RATE, 0),
++	WCN36XX_CFG_VAL(BTC_EXECUTION_MODE, 2), /* PTA only */
+ 	WCN36XX_CFG_VAL(LINK_FAIL_TX_CNT, 1000),
+ };
+ 
