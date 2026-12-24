@@ -72,6 +72,37 @@ jobs:
           echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
           echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
 
+      # GitHub refuses the anonymous download of this source archive (429), so
+      # it is put in pmbootstrap's download cache here: first the same archive
+      # with this run's own token, checked against postmarketOS's checksum;
+      # otherwise the same tag over git, checked against its commit.
+      - name: Kernel source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_COMMIT: 50f9719b10cef792432485b0139fbcb913316e07 # v7.1.3-r1
+        run: |
+          A="$APORTS/device/testing/$KERNEL/APKBUILD"
+          PV=$(sed -n 's/^pkgver=//p' "$A"); TAG="v$PV-r$(sed -n 's/^_tag="$pkgver-r\(.*\)"$/\1/p' "$A")"
+          F="$KERNEL-$TAG.tar.gz"; REPO=msm89x7-mainline/linux
+          SUM=$(sed -n "s/^\([0-9a-f]\{128\}\)  $F\$/\1/p" "$A")
+          echo "$F $SUM"; test -n "$SUM"
+          if curl -fL --retry 3 --retry-delay 10 -H "Authorization: Bearer $GH_TOKEN" -o "/tmp/$F" "https://github.com/$REPO/archive/$TAG.tar.gz" \
+            && echo "$SUM  /tmp/$F" | sha512sum -c; then
+            echo "archive downloaded, checksum matches"
+          else
+            echo "::notice::archive refused, using git"
+            git init -q --bare /tmp/k.git
+            git -C /tmp/k.git fetch -q --depth 1 "https://github.com/$REPO" "refs/tags/$TAG:refs/tags/$TAG"
+            GOT="$(git -C /tmp/k.git rev-parse "$TAG") $(git -C /tmp/k.git rev-parse "$TAG^{commit}")"
+            echo "$GOT"; echo "$GOT" | grep -q "$TAG_COMMIT"
+            git -C /tmp/k.git archive --format=tar --prefix="linux-${TAG#v}/" "$TAG" | gzip -n -1 > "/tmp/$F"
+            rm -rf /tmp/k.git
+          fi
+          ls -la "/tmp/$F"
+          sudo mkdir -p "$WORK/cache_distfiles"
+          sudo mv "/tmp/$F" "$WORK/cache_distfiles/$F"
+          sudo chown -R 12345:12345 "$WORK/cache_distfiles"
+
       # Packages built here are signed with a key made for this run only. The
       # project's public key stays in the image, so official updates still work.
       - name: Signing key for this build
@@ -99,16 +130,12 @@ jobs:
           pmbootstrap config ui cheip
           for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV" "$KERNEL"; do
             # downloads are sometimes refused for a while (429): wait and retry
-            for n in 1 2 3 4 5 6 7 8; do
+            for n in 1 2 3; do
               pmbootstrap checksum "$pk" && break
-              [ "$n" = 8 ] && { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+              [ "$n" = 3 ] && { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
               sleep $((n * 30))
             done
           done
-          # the kernel source must still be the one postmarketOS signed off
-          K="$APORTS/device/testing/$KERNEL"
-          SUM=$(git -C "$APORTS" show "HEAD:device/testing/$KERNEL/APKBUILD" | grep -E '^[0-9a-f]{128} .*\.tar\.gz$')
-          grep -qxF "$SUM" "$K/APKBUILD" || { echo "::error::kernel source checksum changed"; exit 1; }
           b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; }
           b || { sleep 60; b; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
 
