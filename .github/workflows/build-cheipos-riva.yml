@@ -124,6 +124,8 @@ jobs:
           cp -r "devices/$DEV/pkg" "$APORTS/cheip/cheip-device-$DEV"
           # screen settings: the same file as the Redmi 4A, kept only there
           cp devices/xiaomi-rolex/pkg/shell.env "$APORTS/cheip/cheip-device-$DEV/"
+          # one sound card: the players of a web page share it
+          echo 'export WEBKIT_GST_ENABLE_AUDIO_MIXER=1' >> "$APORTS/cheip/cheip-device-$DEV/shell.env"
           cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
           # soc-qcom-modem-openrc turns on these two services in its post-install
           # but does not depend on them, so apk may install them later and the
