@@ -43,7 +43,18 @@ jobs:
           shared-key: aarch64-skia
           cache-on-failure: true
       - name: Build
-        run: sh scripts/cross-shell.sh sysroot cheip-shell-skia strip
+        # skia-bindings (alpine.rs) asks "g++ -dumpversion" and, on 64-bit
+        # musl targets only, adds the runner's own /usr/include/c++/<version>
+        # in front of the Alpine headers: the two do not mix. Without an
+        # answer it adds nothing, and clang finds the sysroot's libstdc++
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          printf '%s\n' '#!/bin/sh' '[ "$*" = -dumpversion ] && exit 1' 'exec /usr/bin/g++ "$@"' > "$RUNNER_TEMP/shim/g++"
+          chmod +x "$RUNNER_TEMP/shim/g++"
+          export PATH="$RUNNER_TEMP/shim:$PATH"
+          ! g++ -dumpversion
+          g++ --version | head -1
+          sh scripts/cross-shell.sh sysroot cheip-shell-skia strip
       - name: Check
         run: |
           file cheip-shell-skia | grep -q 'ARM aarch64'
