@@ -125,10 +125,9 @@ jobs:
           # screen settings: the same file as the Redmi 4A, kept only there
           cp devices/xiaomi-rolex/pkg/shell.env "$APORTS/cheip/cheip-device-$DEV/"
           cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
-          sh "devices/$DEV/build/prepare-aports.sh" "$APORTS" "$PWD"
           pmbootstrap config device "$PMDEV" || { tail -n 40 "$WORK/log.txt"; exit 1; }
           pmbootstrap config ui cheip
-          for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV" "$KERNEL"; do
+          for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; do
             # downloads are sometimes refused for a while (429): wait and retry
             for n in 1 2 3; do
               pmbootstrap checksum "$pk" && break
@@ -139,26 +138,28 @@ jobs:
           b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; }
           b || { sleep 60; b; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
 
-      - name: Kernel with the Wi-Fi settings
+      - name: Image and check scripts
         run: |
-          k() { pmbootstrap build --arch aarch64 "$KERNEL"; }
-          k || { grep -q '429 Too Many' "$WORK/log.txt" && sleep 120 && k; } || { tail -n 150 "$WORK/log.txt"; exit 1; }
-
-      - name: Image
-        run: |
-          pmbootstrap -y install --zap --password "$PMOS_PASSWORD" --add "cheip-device-$DEV" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+          cat > /tmp/image.sh <<'EOF'
+          # image.sh <output file>
+          set -e
+          if ! pmbootstrap -y install --zap --password "$PMOS_PASSWORD" --add "cheip-device-$DEV"; then
+            echo "=== errors in the log"
+            grep -nE -B3 -A6 '^ERROR|^WARNING|ERROR: [a-z0-9]|trying to overwrite|script exited|exited with error' "$WORK/log.txt" | grep -v 'apk.static --no-progress' | tail -n 200
+            exit 1
+          fi
           EXP=$(mktemp -d)
           pmbootstrap export "$EXP"
           ls -la "$EXP"
-          mkdir -p out
-          sudo cp -L "$EXP/$PMDEV.img" "out/$DEV.img"
-          sudo chown "$(id -u)" "out/$DEV.img"
-
-      - name: Check the image
-        run: |
-          set -x
+          mkdir -p "$(dirname "$1")"
+          sudo cp -L "$EXP/$PMDEV.img" "$1"
+          sudo chown "$(id -u)" "$1"
           pmbootstrap shutdown || true
-          L=$(sudo losetup -fP --show "out/$DEV.img")
+          EOF
+          cat > /tmp/check.sh <<'EOF'
+          # check.sh <image> <package list to write>
+          set -ex
+          L=$(sudo losetup -fP --show "$1")
           sudo fdisk -l "$L"
           mkdir -p /tmp/b /tmp/r
           sudo mount -o ro "${L}p1" /tmp/b
@@ -168,13 +169,65 @@ jobs:
           test -x /tmp/r/usr/bin/cheip-shell
           sudo ls -la /tmp/r/etc/runlevels/default/
           for s in cheip-shell networkmanager local iio-sensor-proxy; do sudo test -L "/tmp/r/etc/runlevels/default/$s"; done
-          test -f /tmp/r/var/lib/cheip/shell.env
+          sudo test -f /tmp/r/var/lib/cheip/shell.env
           sudo find /tmp/r/usr/lib/firmware /tmp/r/lib/firmware -name 'a300_p*' | grep .
           sudo find /tmp/r -name 'wcn36xx.ko*' | grep .
-          sudo find /tmp/r -name 'panel-xiaomi-riva-ili9881c-ebbgdjn.ko*' -o -name '*riva*ebbgdjn*' | grep .
-          sudo cat /tmp/r/lib/apk/db/installed /tmp/r/usr/lib/apk/db/installed 2>/dev/null | grep -A1 -E '^P:(linux-postmarketos-qcom-msm89x7|cheip-|postmarketos-ui-cheip)' | tee out/packages.txt
-          grep -qE '^V:.*-r1[0-9][0-9]$' out/packages.txt
+          sudo find /tmp/r -name '*riva*ebbgdjn*' | grep .
+          sudo sh -c 'cat /tmp/r/lib/apk/db/installed /tmp/r/usr/lib/apk/db/installed 2>/dev/null' | grep -A1 -E '^P:(linux-postmarketos-qcom-msm89x7|cheip-|postmarketos-ui-cheip|soc-qcom-msm89x7|alsa-ucm)' | tee "$2"
           sudo umount /tmp/b /tmp/r; sudo losetup -d "$L"
+          EOF
+
+      # Quick: postmarketOS's own kernel package, so a problem in the image
+      # shows before the hour the kernel takes. It is also good for a first
+      # start on the phone (Wi-Fi may lose packets).
+      - name: Trial image with the ready-made kernel
+        run: |
+          bash /tmp/image.sh "trial/$DEV-trial.img"
+          bash /tmp/check.sh "trial/$DEV-trial.img" trial/packages.txt
+          cd trial
+          sha256sum "$DEV-trial.img" > SHA256SUMS
+          xz -T0 -3 "$DEV-trial.img"
+          sha256sum "$DEV-trial.img.xz" >> SHA256SUMS
+          ls -la; cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cheip-os-xiaomi-riva-trial
+          path: trial/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/var/pmbootstrap/cache_ccache_x86_64
+          key: riva-ccache-${{ github.run_id }}
+          restore-keys: riva-ccache-
+
+      - name: Kernel with the Wi-Fi settings
+        run: |
+          sudo mkdir -p "$WORK/cache_ccache_x86_64"
+          sudo chown -R 12345:12345 "$WORK/cache_ccache_x86_64"
+          sh "devices/$DEV/build/prepare-aports.sh" "$APORTS" "$PWD"
+          pmbootstrap checksum "$KERNEL" || { tail -n 60 "$WORK/log.txt"; exit 1; }
+          pmbootstrap build --arch aarch64 "$KERNEL" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+          sudo du -sh "$WORK/cache_ccache_x86_64"
+          sudo chmod -R a+rX "$WORK/cache_ccache_x86_64"
+
+      - name: Keep the compiler cache
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.local/var/pmbootstrap/cache_ccache_x86_64
+          key: riva-ccache-${{ github.run_id }}
+
+      - name: Image
+        run: |
+          bash /tmp/image.sh "out/$DEV.img"
+          bash /tmp/check.sh "out/$DEV.img" out/packages.txt
+          # our kernel, not the ready-made one
+          grep -A1 "^P:$KERNEL\$" out/packages.txt | grep -qE '^V:.*-r1[0-9][0-9]$'
 
       - name: Compress
         run: |
