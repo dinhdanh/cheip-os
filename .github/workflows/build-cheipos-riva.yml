@@ -98,13 +98,24 @@ jobs:
           pmbootstrap config device "$PMDEV" || { tail -n 40 "$WORK/log.txt"; exit 1; }
           pmbootstrap config ui cheip
           for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV" "$KERNEL"; do
-            pmbootstrap checksum "$pk" || { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+            # downloads are sometimes refused for a while (429): wait and retry
+            for n in 1 2 3 4 5 6 7 8; do
+              pmbootstrap checksum "$pk" && break
+              [ "$n" = 8 ] && { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+              sleep $((n * 30))
+            done
           done
+          # the kernel source must still be the one postmarketOS signed off
+          K="$APORTS/device/testing/$KERNEL"
+          SUM=$(git -C "$APORTS" show "HEAD:device/testing/$KERNEL/APKBUILD" | grep -E '^[0-9a-f]{128} .*\.tar\.gz$')
+          grep -qxF "$SUM" "$K/APKBUILD" || { echo "::error::kernel source checksum changed"; exit 1; }
           b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; }
           b || { sleep 60; b; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
 
       - name: Kernel with the Wi-Fi settings
-        run: pmbootstrap build --arch aarch64 "$KERNEL" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+        run: |
+          k() { pmbootstrap build --arch aarch64 "$KERNEL"; }
+          k || { grep -q '429 Too Many' "$WORK/log.txt" && sleep 120 && k; } || { tail -n 150 "$WORK/log.txt"; exit 1; }
 
       - name: Image
         run: |
