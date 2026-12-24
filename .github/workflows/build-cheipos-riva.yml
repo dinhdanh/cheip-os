@@ -125,6 +125,12 @@ jobs:
           # screen settings: the same file as the Redmi 4A, kept only there
           cp devices/xiaomi-rolex/pkg/shell.env "$APORTS/cheip/cheip-device-$DEV/"
           cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
+          # soc-qcom-modem-openrc turns on these two services in its post-install
+          # but does not depend on them, so apk may install them later and the
+          # script fails (seen with soc-qcom 17-r0). Depend on them.
+          Q="$APORTS/device/community/soc-qcom/APKBUILD"
+          sed -i 's/depends="q6voiced-openrc openrc"/depends="q6voiced-openrc openrc 81voltd-openrc msm-modem-uim-selection-openrc rmtfs-openrc"/; s/^pkgrel=.*/pkgrel=100/' "$Q"
+          grep -q 81voltd-openrc "$Q"
           pmbootstrap config device "$PMDEV" || { tail -n 40 "$WORK/log.txt"; exit 1; }
           pmbootstrap config ui cheip
           for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; do
@@ -135,7 +141,7 @@ jobs:
               sleep $((n * 30))
             done
           done
-          b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; }
+          b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV" soc-qcom; }
           b || { sleep 60; b; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
 
       - name: Image and check scripts
@@ -145,7 +151,7 @@ jobs:
           set -e
           if ! pmbootstrap -y install --zap --password "$PMOS_PASSWORD" --add "cheip-device-$DEV"; then
             echo "=== errors in the log"
-            grep -nE -B3 -A6 '^ERROR|^WARNING|ERROR: [a-z0-9]|trying to overwrite|script exited|exited with error' "$WORK/log.txt" | grep -v 'apk.static --no-progress' | tail -n 200
+            grep -nE -B3 -A6 '^ERROR|^WARNING|ERROR: [a-z0-9]|trying to overwrite|exited with error' "$WORK/log.txt" | grep -vE 'apk.static --no-progress|APKINDEX.tar.gz: No such file' | tail -n 200
             exit 1
           fi
           EXP=$(mktemp -d)
@@ -168,12 +174,12 @@ jobs:
           sudo find /tmp/b -name '*xiaomi-riva*.dtb' | grep .
           test -x /tmp/r/usr/bin/cheip-shell
           sudo ls -la /tmp/r/etc/runlevels/default/
-          for s in cheip-shell networkmanager local iio-sensor-proxy; do sudo test -L "/tmp/r/etc/runlevels/default/$s"; done
+          for s in cheip-shell networkmanager modemmanager local iio-sensor-proxy 81voltd msm-modem-uim-selection rmtfs; do sudo test -L "/tmp/r/etc/runlevels/default/$s"; done
           sudo test -f /tmp/r/var/lib/cheip/shell.env
           sudo find /tmp/r/usr/lib/firmware /tmp/r/lib/firmware -name 'a300_p*' | grep .
           sudo find /tmp/r -name 'wcn36xx.ko*' | grep .
           sudo find /tmp/r -name '*riva*ebbgdjn*' | grep .
-          sudo sh -c 'cat /tmp/r/lib/apk/db/installed /tmp/r/usr/lib/apk/db/installed 2>/dev/null' | grep -A1 -E '^P:(linux-postmarketos-qcom-msm89x7|cheip-|postmarketos-ui-cheip|soc-qcom-msm89x7|alsa-ucm)' | tee "$2"
+          sudo sh -c 'cat /tmp/r/lib/apk/db/installed /tmp/r/usr/lib/apk/db/installed 2>/dev/null' | grep -A1 -E '^P:(linux-postmarketos-qcom-msm89x7|cheip-|postmarketos-ui-cheip|soc-qcom|alsa-ucm)' | tee "$2"
           sudo umount /tmp/b /tmp/r; sudo losetup -d "$L"
           EOF
 
