@@ -1,0 +1,160 @@
+# Cheip OS image for the Xiaomi Redmi 5A (riva), from port-images.yml.
+# Differences: the shell binary comes from the official release instead of
+# being compiled, there is no boot.img (lk2nd boots through extlinux), the
+# image is checked, and it is kept as a build artifact, not a release.
+name: Build Cheip OS for Redmi 5A (riva)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-cheipos-riva.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: riva-image
+  cancel-in-progress: true
+
+env:
+  DEV: xiaomi-riva
+  PMDEV: qcom-msm89x7
+  KERNEL: linux-postmarketos-qcom-msm89x7
+  # the same first password as every Cheip OS image: change it on the phone
+  PMOS_PASSWORD: "147147"
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Device folder and version
+        run: |
+          python3 tools/device_check.py "devices/$DEV"
+          VER="$(tr -d ' \n' < RELEASE)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+          sed -i "s/^pkgver=.*/pkgver=$VER/" packaging/cheip-shell/APKBUILD packaging/postmarketos-ui-cheip/APKBUILD
+
+      - name: Official shell binary of this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          UP=cheipstudio-cmyk/cheip-os
+          mkdir -p prebuilt /tmp/ota /tmp/apk
+          gh release download "v$VER" -R "$UP" -p dist-cheip-os-ota.tar -D /tmp/ota
+          tar -xf /tmp/ota/dist-cheip-os-ota.tar -C /tmp/ota "./aarch64/cheip-shell-$VER-r0.apk"
+          tar -xzf "/tmp/ota/aarch64/cheip-shell-$VER-r0.apk" -C /tmp/apk usr/bin/cheip-shell 2>/dev/null || true
+          file /tmp/apk/usr/bin/cheip-shell | tee /dev/stderr | grep -q 'ARM aarch64'
+          install -m755 /tmp/apk/usr/bin/cheip-shell prebuilt/cheip-shell-aarch64
+          gh release download shell-dev -R "$UP" -p 'cheip-calls-aarch64.tar.gz*' -D prebuilt
+          (cd prebuilt && sha256sum -c cheip-calls-aarch64.tar.gz.sha256)
+          git add -f prebuilt/cheip-shell-aarch64 prebuilt/cheip-calls-aarch64.tar.gz
+          git -c user.name=ci -c user.email=ci@localhost commit -qam "build $VER"
+
+      - name: pmbootstrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git openssl python3 kpartx xz-utils device-tree-compiler
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          python3 tools/patch_pmbootstrap.py "$HOME/pmbootstrap"
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sudo modprobe loop || true
+          yes "" | pmbootstrap init || true
+          pmbootstrap config user cheip
+          pmbootstrap config hostname cheip-os
+          echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
+          echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
+
+      # Packages built here are signed with a key made for this run only. The
+      # project's public key stays in the image, so official updates still work.
+      - name: Signing key for this build
+        run: |
+          mkdir -p "$WORK/config_abuild" "$WORK/config_apk_keys"
+          openssl genrsa -out /tmp/riva-build.rsa 2048
+          openssl rsa -in /tmp/riva-build.rsa -pubout -out /tmp/riva-build.rsa.pub
+          cp /tmp/riva-build.rsa /tmp/riva-build.rsa.pub "$WORK/config_abuild/"
+          cp /tmp/riva-build.rsa.pub "$WORK/config_apk_keys/"
+          echo 'PACKAGER_PRIVKEY="/home/pmos/.abuild/riva-build.rsa"' > "$WORK/config_abuild/abuild.conf"
+          chmod 600 "$WORK/config_abuild/riva-build.rsa"
+          sudo chown -R 12345:12345 "$WORK/config_abuild"
+
+      - name: Cheip OS packages
+        run: |
+          mkdir -p "$APORTS/cheip"
+          cp -r packaging/cheip-shell packaging/postmarketos-ui-cheip "$APORTS/cheip/"
+          git archive --format=tar.gz --prefix="cheip-os-$VER/" -o "$APORTS/cheip/cheip-shell/cheip-os-$VER.tar.gz" HEAD
+          cp -r "devices/$DEV/pkg" "$APORTS/cheip/cheip-device-$DEV"
+          # screen settings: the same file as the Redmi 4A, kept only there
+          cp devices/xiaomi-rolex/pkg/shell.env "$APORTS/cheip/cheip-device-$DEV/"
+          cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
+          sh "devices/$DEV/build/prepare-aports.sh" "$APORTS" "$PWD"
+          pmbootstrap config device "$PMDEV" || { tail -n 40 "$WORK/log.txt"; exit 1; }
+          pmbootstrap config ui cheip
+          for pk in cheip-shell postmarketos-ui-cheip "cheip-device-$DEV" "$KERNEL"; do
+            pmbootstrap checksum "$pk" || { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+          done
+          b() { pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip "cheip-device-$DEV"; }
+          b || { sleep 60; b; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
+
+      - name: Kernel with the Wi-Fi settings
+        run: pmbootstrap build --arch aarch64 "$KERNEL" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+
+      - name: Image
+        run: |
+          pmbootstrap -y install --zap --password "$PMOS_PASSWORD" --add "cheip-device-$DEV" || { tail -n 150 "$WORK/log.txt"; exit 1; }
+          EXP=$(mktemp -d)
+          pmbootstrap export "$EXP"
+          ls -la "$EXP"
+          mkdir -p out
+          sudo cp -L "$EXP/$PMDEV.img" "out/$DEV.img"
+          sudo chown "$(id -u)" "out/$DEV.img"
+
+      - name: Check the image
+        run: |
+          set -x
+          pmbootstrap shutdown || true
+          L=$(sudo losetup -fP --show "out/$DEV.img")
+          sudo fdisk -l "$L"
+          mkdir -p /tmp/b /tmp/r
+          sudo mount -o ro "${L}p1" /tmp/b
+          sudo mount -o ro "${L}p2" /tmp/r
+          ls -la /tmp/b; cat /tmp/b/extlinux/extlinux.conf
+          sudo find /tmp/b -name '*xiaomi-riva*.dtb' | grep .
+          test -x /tmp/r/usr/bin/cheip-shell
+          sudo ls -la /tmp/r/etc/runlevels/default/
+          for s in cheip-shell networkmanager local iio-sensor-proxy; do sudo test -L "/tmp/r/etc/runlevels/default/$s"; done
+          test -f /tmp/r/var/lib/cheip/shell.env
+          sudo find /tmp/r/usr/lib/firmware /tmp/r/lib/firmware -name 'a300_p*' | grep .
+          sudo find /tmp/r -name 'wcn36xx.ko*' | grep .
+          sudo find /tmp/r -name 'panel-xiaomi-riva-ili9881c-ebbgdjn.ko*' -o -name '*riva*ebbgdjn*' | grep .
+          sudo cat /tmp/r/lib/apk/db/installed /tmp/r/usr/lib/apk/db/installed 2>/dev/null | grep -A1 -E '^P:(linux-postmarketos-qcom-msm89x7|cheip-|postmarketos-ui-cheip)' | tee out/packages.txt
+          grep -qE '^V:.*-r1[0-9][0-9]$' out/packages.txt
+          sudo umount /tmp/b /tmp/r; sudo losetup -d "$L"
+
+      - name: Compress
+        run: |
+          cd out
+          stat -c '%n %s' "$DEV.img"
+          sha256sum "$DEV.img" > SHA256SUMS
+          xz -T0 -6 "$DEV.img"
+          sha256sum "$DEV.img.xz" >> SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cheip-os-xiaomi-riva
+          path: out/
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Build log on failure
+        if: failure()
+        run: tail -n 200 "$WORK/log.txt" || true
