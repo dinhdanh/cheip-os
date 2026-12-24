@@ -7,8 +7,25 @@
   "pmos_device": "qcom-msm89x7",
   "status": "port",
   "maintainer": "dinhdanh",
-  "works": [],
-  "missing": [],
+  "works": [
+    "display",
+    "touch",
+    "touch-keys",
+    "usb",
+    "wifi",
+    "audio",
+    "audio-speaker",
+    "charging",
+    "battery",
+    "flashlight",
+    "gpu",
+    "gpu-ui",
+    "suspend"
+  ],
+  "missing": [
+    "camera-front",
+    "camera-rear"
+  ],
   "install": "fastboot",
-  "notes": "First build, not started on a phone yet: works and missing are filled in after testing. Generic postmarketOS port qcom-msm89x7, booted by lk2nd (tested on the phone: it finds the riva and its panel, ili9881c ebbgdjn), Cheip OS on userdata. The charger (BQ25601), fuel gauge (BQ27426), speaker amplifier (AW8738) and vibration are in the kernel's device tree. The kernel has two wcn36xx settings changed, as found for the WCN3620 of the Redmi 4A."
+  "notes": "Runs on one phone (2 GB, ebbgdjn panel). Generic postmarketOS port qcom-msm89x7, booted by lk2nd, Cheip OS on userdata. Two kernel patches: wcn36xx settings for the WCN3620 (without them no page loads) and a q6asm-dai reset on prepare. Headphones, microphone, Bluetooth, rotation, vibration and the modem are not tested. No kernel driver for the camera sensors. The sound card takes one player at a time."
 }
